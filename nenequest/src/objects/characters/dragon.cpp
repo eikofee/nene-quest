@@ -2,6 +2,8 @@
 
 #include <time.h>
 
+#include <algorithm>
+
 #include "flame.hpp"
 #include "game.hpp"
 
@@ -16,11 +18,11 @@ Dragon::Dragon(Vector2f position) : Enemy(DRAGON_HP) {
 
     flame_timer = 0;
 
-    texture.loadFromFile("img/enemy_dragon.png");
-    sprite.setTexture(texture);
-    sprite.setTextureRect(IntRect(0, texture.getSize().y / 2,
-                                  texture.getSize().x / 2,
-                                  texture.getSize().y / 2));
+    texture = &getTexture("img/enemy_dragon.png");
+    sprite.setTexture(*texture);
+    sprite.setTextureRect(IntRect(0, texture->getSize().y / 2,
+                                  texture->getSize().x / 2,
+                                  texture->getSize().y / 2));
     sprite.setPosition(position);
 
     sf::RectangleShape *hitbox = new sf::RectangleShape();
@@ -50,13 +52,9 @@ Dragon::Dragon(Vector2f position) : Enemy(DRAGON_HP) {
     speed = Vector2f(DRAGON_SPEED, 0);
 }
 
-Dragon::~Dragon() {
-    for (unsigned int i = 0; i < flames.size(); i++) {
-        delete (flames.at(i));
-    }
-}
 
 void Dragon::update(float elapsedTime) {
+    Enemy::update(elapsedTime);  // Counts down the invulnerability
     if (!this->isDying()) {
         // Move dragon back and forth
         movement_timer += elapsedTime;
@@ -67,11 +65,17 @@ void Dragon::update(float elapsedTime) {
 
         this->move(computeMove(elapsedTime));
 
-        // Breathe fire
+        // Breathe fire for a while, then rest for a while
+        breath_timer += elapsedTime;
+        if (breath_timer > (fire_breathing ? FIRE_DURATION : CALM_DURATION)) {
+            breathFire();
+            breath_timer = 0;
+        }
+
         flame_timer += elapsedTime;
         if (fire_breathing) {
             if (flame_timer > DELAY_BETWEEN_FLAMES) {
-                flames.push_back(new Flame(
+                flames.push_back(make_unique<Flame>(
                     Vector2f(
                         sprite.getPosition().x - sprite.getOrigin().x + 100,
                         sprite.getPosition().y - sprite.getOrigin().y + 100 +
@@ -85,31 +89,31 @@ void Dragon::update(float elapsedTime) {
     else {
         fire_breathing = true;
         // Delete the hitbox at the start of the dying animation
-        if (dying_timer == 0) {
+        if (!dying_started) {
             for (unsigned int i = 1; i < hitboxes.size(); i++)
                 hitboxes.at(i)->setSize(Vector2f(0, 0));
             sprite.setOrigin(350, 400);
             sprite.move(350, 400);
-            dying_timer = 1;
+            dying_started = true;
             movement_timer = 0;
-            speed = Vector2f(3, 3);
-            flame_timer = 1000;
+            speed = Vector2f(DEAD_SHAKE_SPEED, DEAD_SHAKE_SPEED);
+            flame_timer = DEAD_DELAY_BETWEEN_FLAMES;  // First flame right away
         } else if (dying_timer < DEAD_ANIMATION_DURATION) {
             dying_timer += elapsedTime;
             if (sprite.getRotation() < 90)
                 sprite.setRotation(90 * dying_timer / DEAD_ANIMATION_DURATION *
                                    6);
             else {
-                sprite.move(speed.x, speed.y);
+                sprite.move(computeMove(elapsedTime));
                 movement_timer += elapsedTime;
-                if (movement_timer > 40) {
+                if (movement_timer > DEAD_SHAKE_DURATION) {
                     speed.x = -speed.x;
                     movement_timer = 0;
                 }
                 flame_timer += elapsedTime;
-                if (flame_timer > 600) {
+                if (flame_timer > DEAD_DELAY_BETWEEN_FLAMES) {
                     flames.push_back(
-                        new Flame(Vector2f(sprite.getPosition().x + 270,
+                        make_unique<Flame>(Vector2f(sprite.getPosition().x + 270,
                                            sprite.getPosition().y - 150),
                                   70, this->getDepth(), true));
                     flame_timer = 0;
@@ -124,40 +128,35 @@ void Dragon::update(float elapsedTime) {
     }
 
     // Delete old flames
-    for (unsigned int i = 0; i < flames.size();) {
-        flames.at(i)->update(elapsedTime);
-        if (flames.at(i)->isDead()) {
-            delete (flames.at(i));
-            flames.erase(flames.begin() + i);
-        } else {
-            i++;
-        }
-    }
+    for (auto &flame : flames) flame->update(elapsedTime);
+    flames.erase(remove_if(flames.begin(), flames.end(),
+                           [](auto &flame) { return flame->isDead(); }),
+                 flames.end());
 }
 
 void Dragon::progressAnimation() {
     if (fire_breathing) {
         if (animation_state == 0) {
             animation_state = 1;
-            sprite.setTextureRect(IntRect(texture.getSize().x / 2, 0,
-                                          texture.getSize().x,
-                                          texture.getSize().y / 2));
+            sprite.setTextureRect(IntRect(texture->getSize().x / 2, 0,
+                                          texture->getSize().x,
+                                          texture->getSize().y / 2));
         } else {
             animation_state = 0;
-            sprite.setTextureRect(IntRect(0, 0, texture.getSize().x / 2,
-                                          texture.getSize().y / 2));
+            sprite.setTextureRect(IntRect(0, 0, texture->getSize().x / 2,
+                                          texture->getSize().y / 2));
         }
     } else {
         if (animation_state == 0) {
             animation_state = 1;
             sprite.setTextureRect(
-                IntRect(texture.getSize().x / 2, texture.getSize().y / 2,
-                        texture.getSize().x, texture.getSize().y));
+                IntRect(texture->getSize().x / 2, texture->getSize().y / 2,
+                        texture->getSize().x, texture->getSize().y));
         } else {
             animation_state = 0;
-            sprite.setTextureRect(IntRect(0, texture.getSize().y / 2,
-                                          texture.getSize().x / 2,
-                                          texture.getSize().y));
+            sprite.setTextureRect(IntRect(0, texture->getSize().y / 2,
+                                          texture->getSize().x / 2,
+                                          texture->getSize().y));
         }
     }
 }
@@ -174,11 +173,24 @@ void Dragon::draw(sf::RenderTarget &target, sf::RenderStates states) const {
     }
 
     target.draw(sprite, states);
+    for (auto &flame : flames) target.draw(*flame, states);
 }
 
 bool Dragon::isBreatingFire() { return fire_breathing; }
 
-vector<Projectile *> Dragon::getFlames() { return flames; }
+bool Dragon::isDying() {
+    return health <= 0 && dying_timer < DEAD_ANIMATION_DURATION;
+}
+
+bool Dragon::isDead() {
+    return dead || (health <= 0 && dying_timer >= DEAD_ANIMATION_DURATION);
+}
+
+vector<Projectile *> Dragon::getFlames() {
+    vector<Projectile *> result;
+    for (auto &flame : flames) result.push_back(flame.get());
+    return result;
+}
 
 sf::Vector2f Dragon::computeMove(float elapsedTime) {
     sf::Vector2f r = Vector2f(speed.x * elapsedTime, speed.y * elapsedTime);
